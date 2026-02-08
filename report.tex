@@ -1,0 +1,810 @@
+\documentclass[11pt,a4paper]{article}
+
+% --- Packages ---
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[margin=1in]{geometry}
+\usepackage{graphicx}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{hyperref}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage{float}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{tikz}
+\usetikzlibrary{shapes,arrows.meta,positioning,calc,decorations.pathreplacing}
+\usepackage{enumitem}
+\usepackage{siunitx}
+\usepackage{cleveref}
+
+% --- Code listing style ---
+\definecolor{codebg}{RGB}{248,248,248}
+\definecolor{codeframe}{RGB}{200,200,200}
+\definecolor{keyword}{RGB}{0,0,180}
+\definecolor{comment}{RGB}{0,128,0}
+\definecolor{string}{RGB}{163,21,21}
+
+\lstdefinestyle{verilog}{
+    language=Verilog,
+    backgroundcolor=\color{codebg},
+    frame=single,
+    rulecolor=\color{codeframe},
+    basicstyle=\ttfamily\footnotesize,
+    keywordstyle=\color{keyword}\bfseries,
+    commentstyle=\color{comment}\itshape,
+    stringstyle=\color{string},
+    numbers=left,
+    numberstyle=\tiny\color{gray},
+    numbersep=8pt,
+    breaklines=true,
+    tabsize=4,
+    showstringspaces=false,
+    morekeywords={logic,always_ff,always_comb,assign,module,endmodule,parameter,
+                  localparam,generate,endgenerate,genvar,posedge,negedge,input,
+                  output,begin,end,if,else,case,endcase,default}
+}
+
+\lstdefinestyle{cpp}{
+    language=C++,
+    backgroundcolor=\color{codebg},
+    frame=single,
+    rulecolor=\color{codeframe},
+    basicstyle=\ttfamily\footnotesize,
+    keywordstyle=\color{keyword}\bfseries,
+    commentstyle=\color{comment}\itshape,
+    stringstyle=\color{string},
+    numbers=left,
+    numberstyle=\tiny\color{gray},
+    numbersep=8pt,
+    breaklines=true,
+    tabsize=4,
+    showstringspaces=false,
+}
+
+\lstdefinestyle{python}{
+    language=Python,
+    backgroundcolor=\color{codebg},
+    frame=single,
+    rulecolor=\color{codeframe},
+    basicstyle=\ttfamily\footnotesize,
+    keywordstyle=\color{keyword}\bfseries,
+    commentstyle=\color{comment}\itshape,
+    stringstyle=\color{string},
+    numbers=left,
+    numberstyle=\tiny\color{gray},
+    numbersep=8pt,
+    breaklines=true,
+    tabsize=4,
+    showstringspaces=false,
+}
+
+\lstdefinestyle{makefile}{
+    language=make,
+    backgroundcolor=\color{codebg},
+    frame=single,
+    rulecolor=\color{codeframe},
+    basicstyle=\ttfamily\footnotesize,
+    keywordstyle=\color{keyword}\bfseries,
+    commentstyle=\color{comment}\itshape,
+    numbers=left,
+    numberstyle=\tiny\color{gray},
+    numbersep=8pt,
+    breaklines=true,
+    tabsize=4,
+    showstringspaces=false,
+}
+
+% --- Title ---
+\title{%
+    \textbf{True Random Number Generator\\Using Ring Oscillator Jitter}\\[0.5em]
+    \large Hardware Implementation on ULX3S FPGA with\\Statistical Validation via Verilator Simulation
+}
+\author{Krishna Chemudupati}
+\date{July 12, 2025}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+This report presents the design, implementation, and verification of a True Random Number Generator (TRNG) based on ring oscillator jitter, targeting the ULX3S FPGA development board (Lattice ECP5). The design employs eight ring oscillators with varied inverter chain lengths (3, 5, 7, 9, 11, 5, 7, 9 inverters) whose outputs are combined via XOR reduction, passed through a two-stage synchronization chain, and sampled at a divided clock rate to produce high-entropy random bits. The system is implemented in SystemVerilog and verified through a Verilator-based simulation with a physics-inspired Gaussian phase-noise jitter model, as well as a cocotb functional testbench. Statistical analysis of 100{,}000 generated bits demonstrates that the TRNG passes all applied randomness tests, including NIST SP800-22 monobit, frequency-within-block, longest-run-of-ones, and spectral tests, with Shannon entropy measured at $\approx1.0$ bit and maximum autocorrelation well below the significance threshold.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+% =========================================================================
+\section{Introduction}
+\label{sec:intro}
+% =========================================================================
+
+Random number generation is fundamental to cryptography, simulation, and many other computing applications. While pseudorandom number generators (PRNGs) produce deterministic sequences from a seed, true random number generators (TRNGs) harvest entropy from physical phenomena, making their output unpredictable even to an adversary with complete knowledge of the system.
+
+This project implements a TRNG that exploits the inherent \emph{jitter} in ring oscillators---small, unpredictable variations in propagation delay caused by thermal noise, shot noise, and flicker noise in CMOS transistors. By combining multiple independent oscillators and carefully sampling the result, we produce a bit stream with high entropy.
+
+\subsection{Objectives}
+
+\begin{enumerate}[noitemsep]
+    \item Design a ring-oscillator-based TRNG in synthesizable SystemVerilog.
+    \item Target the ULX3S FPGA board (Lattice ECP5-85F) using an open-source toolchain.
+    \item Build a realistic simulation environment using Verilator with physics-based jitter modeling.
+    \item Validate output quality with NIST SP800-22 statistical tests and entropy analysis.
+    \item Provide an FPGA demo with LED display and UART output for real-hardware data capture.
+\end{enumerate}
+
+\subsection{Target Platform}
+
+The ULX3S is an open-source FPGA development board based on the Lattice ECP5 in a CABGA381 package. Key features used in this project include:
+
+\begin{itemize}[noitemsep]
+    \item \SI{25}{\mega\hertz} on-board crystal oscillator (pin G2)
+    \item 8 user LEDs for visual random-byte display
+    \item 7 user buttons for control (reset, enable toggle, display freeze)
+    \item FTDI USB-to-serial chip for UART communication at \SI{115200}{baud}
+\end{itemize}
+
+% =========================================================================
+\section{Architecture}
+\label{sec:arch}
+% =========================================================================
+
+\subsection{System Block Diagram}
+
+\Cref{fig:block-diagram} shows the high-level architecture. The design is organized into four SystemVerilog modules: \texttt{ring\_oscillator}, \texttt{trng\_core}, \texttt{trng\_top}, and \texttt{trng\_demo}.
+
+\begin{figure}[H]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[
+    block/.style={draw, thick, fill=blue!8, minimum width=2.2cm, minimum height=1cm, align=center, rounded corners=2pt},
+    smallblock/.style={draw, thick, fill=orange!12, minimum width=1.6cm, minimum height=0.7cm, align=center, rounded corners=2pt, font=\small},
+    arr/.style={-{Stealth[length=3mm]}, thick},
+    node distance=1.2cm and 1.5cm,
+]
+
+% Ring oscillators
+\node[smallblock] (osc0) {RO$_0$\\3 inv};
+\node[smallblock, below=0.3cm of osc0] (osc1) {RO$_1$\\5 inv};
+\node[below=0.15cm of osc1] (dots) {$\vdots$};
+\node[smallblock, below=0.15cm of dots] (osc7) {RO$_7$\\9 inv};
+
+% XOR
+\node[block, right=1.5cm of osc1, yshift=-0.3cm] (xor) {XOR\\Reduction};
+
+% Sync chain
+\node[block, right=1.3cm of xor] (sync) {2-Stage\\Sync Chain};
+
+% Sample divider
+\node[block, right=1.3cm of sync] (div) {Sample\\Divider\\($\div 32$)};
+
+% Warmup
+\node[block, below=1.0cm of div] (warmup) {Warmup\\Counter};
+
+% Byte accumulator
+\node[block, above=1.0cm of div] (byte) {Byte\\Accumulator};
+
+% UART
+\node[block, right=1.3cm of byte] (uart) {UART TX\\115200 bd};
+
+% LEDs
+\node[block, right=1.3cm of div] (led) {LED\\Driver};
+
+% Outputs
+\node[right=0.8cm of uart] (pc) {\textbf{PC}};
+\node[right=0.8cm of led] (leds) {\textbf{LEDs}};
+
+% Arrows
+\draw[arr] (osc0.east) -- ++(0.5,0) |- (xor.west);
+\draw[arr] (osc1.east) -- (xor.west);
+\draw[arr] (osc7.east) -- ++(0.5,0) |- (xor.west);
+\draw[arr] (xor) -- (sync);
+\draw[arr] (sync) -- (div);
+\draw[arr] (div) -- node[right,font=\scriptsize] {bit\_valid} (byte);
+\draw[arr] (div) -- (led);
+\draw[arr] (byte) -- (uart);
+\draw[arr] (uart) -- (pc);
+\draw[arr] (led) -- (leds);
+\draw[arr] (warmup.north) -- node[right,font=\scriptsize] {active} (div.south);
+
+% Brace for oscillator bank
+\draw[decorate, decoration={brace, amplitude=5pt, mirror}, thick]
+    ([xshift=-0.3cm]osc0.north west) -- ([xshift=-0.3cm]osc7.south west)
+    node[midway, left=8pt, align=center, font=\small] {8 Ring\\Oscillators};
+
+
+\end{tikzpicture}%
+}
+\caption{TRNG system block diagram showing the datapath from ring oscillators through entropy extraction to output interfaces.}
+\label{fig:block-diagram}
+\end{figure}
+
+\subsection{Ring Oscillator}
+
+A ring oscillator consists of an odd number of inverters connected in a feedback loop. The circuit oscillates because each inverter adds a propagation delay $t_{pd}$; with $N$ inverters, the oscillation period is approximately $T = 2N \cdot t_{pd}$.
+
+\begin{equation}
+    f_{\text{osc}} = \frac{1}{2N \cdot t_{pd}}
+    \label{eq:rofreq}
+\end{equation}
+
+On the ECP5 FPGA, the \texttt{(* keep *)} attribute prevents the synthesis tool from optimizing away the combinational loop. For simulation under Verilator (where combinational loops are unsupported), an alternative path injects externally-generated jittery bits:
+
+\begin{lstlisting}[style=verilog, caption={Ring oscillator with dual FPGA/simulation paths.}, label=lst:ro]
+module ring_oscillator #(
+    parameter NUM_INVERTERS = 5
+) (
+    input  logic enable,
+    input  logic inject_bit,
+    output logic osc_out
+);
+`ifndef VERILATOR
+    (* keep *) logic [NUM_INVERTERS-1:0] chain;
+    assign chain[0] = enable ? ~chain[NUM_INVERTERS-1] : 1'b0;
+    genvar i;
+    generate
+        for (i = 1; i < NUM_INVERTERS; i++) begin : inv
+            assign chain[i] = ~chain[i-1];
+        end
+    endgenerate
+    assign osc_out = chain[NUM_INVERTERS-1];
+`else
+    assign osc_out = enable ? inject_bit : 1'b0;
+`endif
+endmodule
+\end{lstlisting}
+
+\subsection{Entropy Core (\texttt{trng\_core})}
+
+The entropy core instantiates eight ring oscillators with the inverter counts shown in \Cref{tab:oscillators}. The variety in chain length produces different oscillation frequencies, maximizing the phase diversity among sources.
+
+\begin{table}[H]
+\centering
+\caption{Ring oscillator configuration.}
+\label{tab:oscillators}
+\begin{tabular}{@{}cccl@{}}
+\toprule
+\textbf{Index} & \textbf{Inverters} & \textbf{Approx.\ Freq.} & \textbf{Notes} \\
+\midrule
+0 & 3  & \SI{800}{\mega\hertz} & Shortest chain, highest frequency \\
+1 & 5  & \SI{500}{\mega\hertz} & \\
+2 & 7  & \SI{350}{\mega\hertz} & \\
+3 & 9  & \SI{275}{\mega\hertz} & \\
+4 & 11 & \SI{213}{\mega\hertz} & Longest chain, lowest frequency \\
+5 & 5  & \SI{500}{\mega\hertz} & Duplicate length, different routing \\
+6 & 7  & \SI{350}{\mega\hertz} & Duplicate length, different routing \\
+7 & 9  & \SI{275}{\mega\hertz} & Duplicate length, different routing \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The entropy extraction pipeline consists of three stages:
+
+\paragraph{XOR Reduction.}
+All eight oscillator outputs are combined with a bitwise XOR:
+\begin{equation}
+    e(t) = \bigoplus_{i=0}^{7} \text{RO}_i(t)
+\end{equation}
+This operation ensures that jitter from \emph{any} individual oscillator contributes to the entropy of the combined signal. Even if some oscillators are partially correlated, the XOR of independent sources preserves entropy.
+
+\paragraph{Synchronization Chain.}
+The asynchronous XOR output is passed through a two-stage flip-flop synchronizer to mitigate metastability before sampling by the system clock domain:
+\begin{equation}
+    \text{sync\_ff1}[n] = e[n-1], \qquad \text{sync\_ff2}[n] = \text{sync\_ff1}[n-1]
+\end{equation}
+
+\paragraph{Sample Divider.}
+A counter divides the system clock by a factor of $D = 32$, producing one sample every 32 clock cycles (\SI{1.28}{\micro\second} at \SI{25}{\mega\hertz}). This decorrelation interval allows accumulated jitter to dominate over deterministic phase relationships between oscillators:
+\begin{equation}
+    \text{valid}[n] =
+    \begin{cases}
+        1 & \text{if } n \bmod D = 0 \\
+        0 & \text{otherwise}
+    \end{cases}
+\end{equation}
+
+The choice of $D = 32$ was empirically validated: with $D = 16$ the autocorrelation test showed marginal results ($r_{\max} = 0.0142$ vs.\ threshold $0.0095$), while $D = 32$ yields $r_{\max} = 0.0080$.
+
+\subsection{Top-Level Wrapper (\texttt{trng\_top})}
+
+The \texttt{trng\_top} module adds:
+
+\begin{itemize}[noitemsep]
+    \item \textbf{Warmup counter}: Discards the first $W$ cycles (default 1024 in simulation, 65536 on FPGA $\approx$ \SI{2.6}{\milli\second}) to allow oscillators to reach steady-state operation.
+    \item \textbf{Byte accumulator}: Shifts 8 consecutive valid bits into a shift register, asserting \texttt{byte\_valid} when a full byte is available.
+    \item \textbf{Bit counter}: A 32-bit counter tracks the total number of random bits produced.
+\end{itemize}
+
+\subsection{FPGA Demo (\texttt{trng\_demo})}
+
+The demo top-level provides the user interface for the ULX3S board:
+
+\begin{itemize}[noitemsep]
+    \item \textbf{Reset}: \texttt{btn[0]} (PWR button) acts as system reset. The active-high button signal is synchronized and inverted to produce \texttt{rst\_n}.
+    \item \textbf{Enable toggle}: \texttt{btn[1]} (UP) toggles the TRNG on/off with edge detection.
+    \item \textbf{Freeze toggle}: \texttt{btn[2]} (DOWN) freezes the current LED display value.
+    \item \textbf{LED display}: Shows the current random byte; displays \texttt{0xAA} (alternating pattern) when the TRNG is disabled.
+    \item \textbf{UART TX}: An 8N1 UART transmitter at \SI{115200}{baud} (baud divisor $= \lfloor 25{,}000{,}000 / 115{,}200 \rfloor = 217$) continuously sends random bytes for PC-side capture.
+\end{itemize}
+
+The UART state machine implements a standard 8N1 frame: idle (high) $\to$ start bit (low) $\to$ 8 data bits (LSB first) $\to$ stop bit (high).
+
+% =========================================================================
+\section{FPGA Implementation}
+\label{sec:fpga}
+% =========================================================================
+
+\subsection{Toolchain}
+
+The project uses the fully open-source FPGA toolchain:
+
+\begin{enumerate}[noitemsep]
+    \item \textbf{Yosys}: RTL synthesis (\texttt{synth\_ecp5} command)
+    \item \textbf{nextpnr-ecp5}: Place and route for the Lattice ECP5
+    \item \textbf{ecppack}: Bitstream generation
+    \item \textbf{openFPGALoader}: FPGA programming via JTAG over USB
+\end{enumerate}
+
+\subsection{Pin Constraints}
+
+The ULX3S pin assignments are defined in the \texttt{ulx3s\_v20.lpf} constraints file. Key assignments are summarized in \Cref{tab:pins}.
+
+\begin{table}[H]
+\centering
+\caption{Key ULX3S pin assignments.}
+\label{tab:pins}
+\begin{tabular}{@{}llll@{}}
+\toprule
+\textbf{Signal} & \textbf{Pin} & \textbf{IO Type} & \textbf{Function} \\
+\midrule
+\texttt{clk\_25mhz} & G2 & LVCMOS33 & \SI{25}{\mega\hertz} crystal oscillator \\
+\texttt{led[0:7]} & B2, C2, C1, D2, D1, E2, E1, H3 & LVCMOS33 & User LEDs \\
+\texttt{btn[0]} & D6 & LVCMOS33, pull-up & Reset (PWR button) \\
+\texttt{btn[1]} & R1 & LVCMOS33, pull-down & Enable toggle (UP) \\
+\texttt{btn[2]} & T1 & LVCMOS33, pull-down & Freeze toggle (DOWN) \\
+\texttt{ftdi\_rxd} & L4 & LVCMOS33 & UART TX $\to$ FTDI $\to$ PC \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Build Flow}
+
+The build process is automated via a \texttt{Makefile}:
+
+\begin{lstlisting}[style=makefile, caption={FPGA build targets.}, label=lst:makefile]
+# Synthesis
+$(JSON): $(RTL) | $(BUILD)
+    $(YOSYS) -p "read_verilog -sv $(RTL); \
+                  synth_ecp5 -top $(TOP) -json $@"
+# Place and route
+$(CONFIG): $(JSON) $(LPF)
+    $(NEXTPNR) --$(DEVICE) --json $(JSON) --lpf $(LPF) \
+               --package $(PACKAGE) --textcfg $@
+# Bitstream
+$(BIT): $(CONFIG)
+    $(ECPPACK) --compress --input $< --bit $@
+# Program
+program: $(BIT)
+    $(LOADER) --board=ulx3s $<
+\end{lstlisting}
+
+\subsection{Yosys Compatibility}
+
+Several adjustments were required for yosys SystemVerilog support:
+
+\begin{itemize}[noitemsep]
+    \item \texttt{parameter int} $\to$ \texttt{parameter} (bare form)
+    \item \texttt{localparam int} $\to$ \texttt{localparam}
+    \item SystemVerilog unpacked array initialization (\texttt{'\{...\}}) replaced with explicit per-oscillator instantiation
+    \item Sized casts (\texttt{WIDTH'(expr)}) replaced with implicit width matching
+    \item The \texttt{'0} shorthand replaced with explicit \texttt{\{N\{1'b0\}\}} or \texttt{0}
+    \item Xilinx-style \texttt{(* keep = "true", dont\_touch = "true" *)} replaced with Lattice-compatible \texttt{(* keep *)}
+\end{itemize}
+
+% =========================================================================
+\section{Simulation Environment}
+\label{sec:sim}
+% =========================================================================
+
+Since ring oscillators rely on analog propagation delay, they cannot be directly simulated in a digital event-driven simulator. The project uses two complementary simulation approaches.
+
+\subsection{Verilator C++ Testbench}
+
+The primary simulation uses Verilator to compile the RTL into a C++ model, driven by a testbench (\texttt{tb/sim\_trng.cpp}) that implements a physics-inspired jitter model.
+
+\subsubsection{Oscillator Jitter Model}
+
+Each simulated oscillator maintains a free-running \emph{phase accumulator} $\phi_i$ that advances by a nominal frequency $f_i$ each system clock tick, perturbed by Gaussian jitter:
+
+\begin{equation}
+    \phi_i[n+1] = \phi_i[n] + \mathcal{N}(f_i, \sigma_i)
+    \label{eq:phase}
+\end{equation}
+
+where $f_i$ is the nominal frequency ratio (oscillator frequency / system clock frequency) and $\sigma_i$ is the jitter standard deviation. The oscillator output toggles whenever the phase crosses an integer boundary:
+
+\begin{equation}
+    \text{out}_i[n] =
+    \begin{cases}
+        \overline{\text{out}_i[n-1]} & \text{if } \phi_i[n] \geq 1.0 \\
+        \text{out}_i[n-1] & \text{otherwise}
+    \end{cases}
+\end{equation}
+
+The jitter parameters are derived from physical reasoning. Each inverter stage contributes approximately \SI{3}{\pico\second}--\SI{5}{\pico\second} of timing jitter. Over $k$ oscillation cycles per system clock tick, jitter accumulates as $\sqrt{k}$. \Cref{tab:jitter} lists the simulation parameters.
+
+\begin{table}[H]
+\centering
+\caption{Simulated oscillator parameters.}
+\label{tab:jitter}
+\begin{tabular}{@{}ccccc@{}}
+\toprule
+\textbf{Osc} & \textbf{Inv} & \textbf{Freq Ratio} ($f_i$) & \textbf{Jitter} ($\sigma_i$) & \textbf{Physical Basis} \\
+\midrule
+0 & 3  & 1.280 & 0.35 & $\sqrt{32} \times 0.06$ \\
+1 & 5  & 0.800 & 0.22 & $\sqrt{20} \times 0.05$ \\
+2 & 7  & 0.560 & 0.17 & $\sqrt{14} \times 0.045$ \\
+3 & 9  & 0.440 & 0.13 & $\sqrt{11} \times 0.04$ \\
+4 & 11 & 0.340 & 0.10 & $\sqrt{8.5} \times 0.035$ \\
+5 & 5  & 0.780 & 0.21 & Slightly detuned from osc 1 \\
+6 & 7  & 0.548 & 0.16 & Slightly detuned from osc 2 \\
+7 & 9  & 0.432 & 0.12 & Slightly detuned from osc 3 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Initial phases are randomized uniformly over $[0, 1)$ to avoid all oscillators starting in lockstep.
+
+\begin{lstlisting}[style=cpp, caption={Phase-accumulator jitter model (excerpt from \texttt{sim\_trng.cpp}).}, label=lst:jitter]
+struct SimOscillator {
+    double phase, nominal_freq, jitter_sigma;
+    int output;
+
+    void step(std::mt19937& rng) {
+        std::normal_distribution<double>
+            jitter_dist(nominal_freq, jitter_sigma);
+        double freq = jitter_dist(rng);
+        if (freq < 0) freq = 0;
+        phase += freq;
+        if (phase >= 1.0) {
+            phase -= 1.0;
+            output ^= 1;
+        }
+    }
+};
+\end{lstlisting}
+
+\subsubsection{Simulation Flow}
+
+The simulation proceeds in four phases:
+
+\begin{enumerate}[noitemsep]
+    \item \textbf{Reset}: Hold \texttt{rst\_n} low for 20 clock cycles.
+    \item \textbf{Warmup}: Enable the TRNG and run 5{,}000 cycles for the warmup counter to expire.
+    \item \textbf{Collection}: Run until 100{,}000 valid bits are collected, injecting jitter each cycle.
+    \item \textbf{Output}: Save bits as packed binary and one-bit-per-line text for Python analysis.
+\end{enumerate}
+
+\subsection{Cocotb Testbench}
+
+A complementary cocotb testbench (\texttt{tb/test\_trng.py}) uses the Verilator backend and models jitter with independent per-oscillator toggle probabilities. While simpler than the C++ phase model, it provides an independent validation path.
+
+The toggle probability for each oscillator roughly models the frequency ratio: faster oscillators (fewer inverters) have higher toggle probability per clock cycle (\Cref{tab:cocotb-probs}).
+
+\begin{table}[H]
+\centering
+\caption{Cocotb testbench toggle probabilities.}
+\label{tab:cocotb-probs}
+\begin{tabular}{@{}ccc@{}}
+\toprule
+\textbf{Oscillator} & \textbf{Inverters} & \textbf{Toggle Probability} \\
+\midrule
+0 & 3  & 0.50 \\
+1 & 5  & 0.42 \\
+2 & 7  & 0.36 \\
+3 & 9  & 0.31 \\
+4 & 11 & 0.27 \\
+5 & 5  & 0.42 \\
+6 & 7  & 0.36 \\
+7 & 9  & 0.31 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% =========================================================================
+\section{Statistical Validation}
+\label{sec:stats}
+% =========================================================================
+
+The TRNG output quality was evaluated using two complementary test suites: a custom analysis script (\texttt{analysis.py}) and extended NIST SP800-22 tests (\texttt{utils.py}).
+
+\subsection{Test Suite Overview}
+
+\subsubsection{Bit Distribution Test}
+Tests whether the proportion of ones deviates significantly from 0.5 using a chi-squared statistic:
+\begin{equation}
+    \chi^2 = \frac{(n_1 - n/2)^2 + (n_0 - n/2)^2}{n/2}
+\end{equation}
+where $n_0$ and $n_1$ are the counts of zeros and ones, respectively. The test passes if the p-value exceeds 0.01.
+
+\subsubsection{Runs Test}
+Counts the number of \emph{runs} (maximal sequences of identical bits) and compares against the expected count for a random sequence:
+\begin{equation}
+    E[R] = \frac{2 n_0 n_1}{n} + 1, \qquad
+    \text{Var}(R) = \frac{2 n_0 n_1 (2 n_0 n_1 - n)}{n^2 (n-1)}
+\end{equation}
+The z-score must satisfy $|z| < 2.58$ (99\% confidence).
+
+\subsubsection{Autocorrelation Test}
+Computes the Pearson correlation coefficient between the bit sequence $\{x_i\}$ and its lagged version $\{x_{i+\tau}\}$ for lags $\tau = 1, 2, \ldots, 100$:
+\begin{equation}
+    r(\tau) = \frac{\sum_{i=1}^{n-\tau} (x_i - \bar{x})(x_{i+\tau} - \bar{x})}{\sum_{i=1}^{n} (x_i - \bar{x})^2}
+\end{equation}
+where $x_i \in \{-1, +1\}$. The maximum absolute correlation must be below the threshold $3/\sqrt{n}$.
+
+\subsubsection{Shannon Entropy}
+Computes the binary Shannon entropy:
+\begin{equation}
+    H = -p_1 \log_2 p_1 - p_0 \log_2 p_0
+\end{equation}
+The ideal value is $H = 1.0$ bits. The test passes if $H > 0.95$.
+
+\subsubsection{NIST Monobit Frequency Test}
+Converts bits to $\{-1, +1\}$, computes the sum $S = \sum x_i$, and tests the statistic:
+\begin{equation}
+    s_{\text{obs}} = \frac{|S|}{\sqrt{n}}, \qquad
+    p = 2\left(1 - \Phi(s_{\text{obs}})\right)
+\end{equation}
+where $\Phi$ is the standard normal CDF. Passes if $p > 0.01$.
+
+\subsubsection{NIST Frequency Within Block}
+Divides the sequence into 128-bit blocks and tests whether the proportion of ones in each block deviates from 0.5:
+\begin{equation}
+    \chi^2 = 4M \sum_{i=1}^{N} \left(\pi_i - \frac{1}{2}\right)^2
+\end{equation}
+where $M = 128$ is the block size, $N$ is the number of blocks, and $\pi_i$ is the proportion of ones in block $i$.
+
+\subsubsection{NIST Longest Run of Ones}
+For each 128-bit block (when $n < 750{,}000$), finds the longest run of consecutive ones and categorizes it into bins. A chi-squared test compares the observed bin frequencies against the theoretical distribution.
+
+\subsubsection{NIST Spectral (DFT) Test}
+Applies the Discrete Fourier Transform to the $\{-1, +1\}$ sequence and counts the number of peaks below a threshold $T = \sqrt{\ln(1/0.05) \cdot n}$:
+\begin{equation}
+    d = \frac{N_1 - N_0}{\sqrt{n \cdot 0.95 \cdot 0.05 / 4}}
+\end{equation}
+where $N_1$ is the observed count of peaks below $T$ and $N_0 = 0.95 \cdot n/2$ is the expected count.
+
+\subsubsection{Additional Metrics}
+\begin{itemize}[noitemsep]
+    \item \textbf{Min-entropy}: Conservative estimate based on the maximum-probability 8-bit block pattern: $H_\infty = -\log_2 p_{\max} / 8$.
+    \item \textbf{Compression ratio}: Ratio of zlib-compressed size to original size. Truly random data should not compress below $\approx 0.9$.
+\end{itemize}
+
+\subsection{Results}
+
+\Cref{tab:results-main} and \Cref{tab:results-nist} present the test results from a representative 100{,}000-bit simulation run (seed $= 42$, sample divider $= 32$, warmup $= 5{,}000$ cycles).
+
+\begin{table}[H]
+\centering
+\caption{Primary analysis results (100{,}000 bits).}
+\label{tab:results-main}
+\begin{tabular}{@{}lccl@{}}
+\toprule
+\textbf{Test} & \textbf{Statistic} & \textbf{Threshold} & \textbf{Result} \\
+\midrule
+Bit Distribution & $p = 0.359$ & $p > 0.01$ & \textbf{PASS} \\
+Runs Test & $z = 0.926$ & $|z| < 2.58$ & \textbf{PASS} \\
+Autocorrelation & $r_{\max} = 0.0080$ & $r < 0.0095$ & \textbf{PASS} \\
+Shannon Entropy & $H = 1.0000$ & $H > 0.95$ & \textbf{PASS} \\
+NIST Monobit & $p = 0.359$ & $p > 0.01$ & \textbf{PASS} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[H]
+\centering
+\caption{Extended NIST SP800-22 test results.}
+\label{tab:results-nist}
+\begin{tabular}{@{}lcl@{}}
+\toprule
+\textbf{Test} & \textbf{p-value} & \textbf{Result} \\
+\midrule
+Frequency Within Block (M=128) & 0.733 & \textbf{PASS} \\
+Longest Run of Ones (M=128) & 0.680 & \textbf{PASS} \\
+Spectral (DFT) & 0.338 & \textbf{PASS} \\
+Min-Entropy (8-bit blocks) & $H_\infty = 0.935$ & \textbf{PASS} \\
+Compression Ratio & 1.001 & \textbf{PASS} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Analysis Plots}
+
+The following figures present the visual output of the randomness analysis suite, generated from the 100{,}000-bit simulation run.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.7\textwidth]{plots/bit_distribution.png}
+\caption{Bit distribution of the first 1{,}000 output bits. The bar heights for zeros and ones are nearly equal and closely match the expected count of 500 (dashed green line), indicating no measurable bias in the TRNG output. A biased generator would show a visible imbalance between the two bars.}
+\label{fig:bit-dist}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.7\textwidth]{plots/autocorrelation.png}
+\caption{Autocorrelation coefficients for lags 1 through 20. All values remain well within the $\pm 3/\sqrt{n}$ significance bounds (dashed red lines), with the maximum absolute correlation reaching only 0.0080 against a threshold of 0.0095. This confirms that consecutive output bits are statistically independent---no lag exhibits a periodic or systematic correlation pattern, which would indicate deterministic coupling between the ring oscillators.}
+\label{fig:autocorr}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.7\textwidth]{plots/entropy_convergence.png}
+\caption{Shannon entropy as a function of sample size, from 100 to 50{,}000 bits. The entropy rapidly converges toward the theoretical maximum of 1.0 bit (dashed red line), reaching 0.999 by 500 bits and effectively 1.0000 beyond 1{,}000 bits. The fast convergence demonstrates that the TRNG produces near-ideal randomness even at small sample sizes, and the lack of downward drift at larger samples rules out long-range statistical dependencies.}
+\label{fig:entropy}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.7\textwidth]{plots/bit_pattern.png}
+\caption{Visual representation of 10{,}000 consecutive output bits arranged as a $100 \times 100$ binary matrix (black = 0, white = 1). The absence of visible stripes, checkerboard patterns, or clustered regions confirms that the bit stream has no spatial structure. A flawed generator would show discernible patterns---horizontal bands (periodic bias), diagonal lines (shift-register artifacts), or large monochrome patches (stuck oscillators).}
+\label{fig:bitpattern}
+\end{figure}
+
+\subsection{Cocotb Verification}
+
+The cocotb testbench independently validated the design with 5{,}000 bits:
+
+\begin{itemize}[noitemsep]
+    \item Shannon entropy: 0.9998
+    \item NIST monobit p-value: 0.224
+    \item All assertions passed
+\end{itemize}
+
+\subsection{Discussion}
+
+All nine statistical tests pass with comfortable margins. Key observations:
+
+\begin{enumerate}
+    \item \textbf{Sample divider sensitivity}: Increasing from $D = 16$ to $D = 32$ was critical. At $D = 16$, the autocorrelation test showed marginal failure ($r_{\max} = 0.0142$). The larger divider provides sufficient time for oscillator jitter to accumulate and decorrelate adjacent samples.
+
+    \item \textbf{Entropy near ideal}: Shannon entropy of 1.0000 and min-entropy of 0.935 indicate that the bit stream has near-maximum randomness, with no dominant patterns even at the 8-bit block level.
+
+    \item \textbf{Incompressibility}: A compression ratio of 1.001 (slight expansion due to zlib headers) confirms that the output contains no exploitable redundancy.
+
+    \item \textbf{Bit balance}: The 49.85\%/50.15\% split ($p = 0.359$) shows no statistically significant bias.
+\end{enumerate}
+
+% =========================================================================
+\section{Implementation Challenges}
+\label{sec:challenges}
+% =========================================================================
+
+\subsection{uint8 Overflow in Analysis}
+
+A subtle bug in the Python analysis code caused the monobit test to always fail. The expression \texttt{2 * bits - 1}, intended to map $\{0, 1\} \to \{-1, +1\}$, wraps around when \texttt{bits} is a \texttt{uint8} NumPy array: the value $2 \times 0 - 1 = -1$ wraps to 255. The fix was to cast to \texttt{int32} before arithmetic:
+
+\begin{lstlisting}[style=python, caption={Fixing uint8 overflow in monobit test.}]
+# Broken: 2 * uint8(0) - 1 = 255 (unsigned wrap)
+x = 2 * bits - 1
+
+# Fixed: explicit upcast before arithmetic
+x = 2 * bits.astype(np.int32) - 1
+\end{lstlisting}
+
+This same pattern affected the autocorrelation test and the spectral DFT test.
+
+\subsection{NIST Longest Run Categorization}
+
+The longest-run-of-ones test requires different categorization bins depending on block size $M$. The initial implementation only handled $M = 8$, but for $n = 100{,}000$ bits, the NIST specification requires $M = 128$ with 6 bins ($\leq 4, 5, 6, 7, 8, \geq 9$). Adding the correct categorization for $M = 128$ and $M = 10{,}000$ resolved the test.
+
+\subsection{Simulation Framework}
+
+The original plan used \texttt{pyverilator} for Python-driven Verilator simulation. However, \texttt{pyverilator}'s dependency on \texttt{tclwrapper} is incompatible with Python 3.12+ due to \texttt{tkinter} API changes. The solution was to write a direct C++ Verilator testbench (\texttt{sim\_trng.cpp}), which proved more performant and allowed implementing the physics-based jitter model with proper Gaussian random number generation via \texttt{<random>}.
+
+% =========================================================================
+\section{Data Capture from FPGA}
+\label{sec:capture}
+% =========================================================================
+
+For real-hardware validation, the \texttt{capture\_serial.py} script captures random bytes transmitted by the FPGA over UART:
+
+\begin{lstlisting}[style=python, caption={Serial capture workflow.}]
+# Auto-detect ULX3S port, capture 10,000 bytes
+python3 scripts/capture_serial.py
+
+# Specify port and count
+python3 scripts/capture_serial.py \
+    -p /dev/cu.usbserial-120001 -n 100000
+
+# Analyze captured data
+python3 analysis.py --input sim/fpga_random_bits.npy
+\end{lstlisting}
+
+The UART operates at \SI{115200}{baud} with 8N1 framing, yielding a theoretical throughput of \SI{11520}{bytes/\second}. The actual throughput is limited by the TRNG's bit production rate: with a \SI{25}{\mega\hertz} clock and sample divider of 32, the raw bit rate is approximately $25 \times 10^6 / 32 \approx \SI{781}{kbit/s}$, or $\approx \SI{97.7}{kB/s}$. Since this exceeds the UART capacity, the UART is the bottleneck, and some bytes are dropped when the transmitter is busy.
+
+% =========================================================================
+\section{Project Structure}
+\label{sec:structure}
+% =========================================================================
+
+\begin{table}[H]
+\centering
+\caption{Project file organization.}
+\label{tab:files}
+\begin{tabular}{@{}ll@{}}
+\toprule
+\textbf{File} & \textbf{Description} \\
+\midrule
+\texttt{rtl/ring\_oscillator.sv} & Configurable ring oscillator module \\
+\texttt{rtl/trng\_core.sv} & Entropy extraction (XOR + sync + sampler) \\
+\texttt{rtl/trng\_top.sv} & Top-level wrapper (warmup + byte accumulator) \\
+\texttt{rtl/trng\_demo.sv} & ULX3S demo (buttons, LEDs, UART TX) \\
+\texttt{ulx3s\_v20.lpf} & Pin constraints for ULX3S v2.x/v3.x \\
+\texttt{Makefile} & Build automation for FPGA and simulation \\
+\texttt{tb/sim\_trng.cpp} & Verilator C++ testbench with jitter model \\
+\texttt{tb/test\_trng.py} & Cocotb functional testbench \\
+\texttt{tb/Makefile} & Cocotb build configuration \\
+\texttt{analysis.py} & Randomness analysis and plotting \\
+\texttt{utils.py} & NIST tests, entropy extractors, quality metrics \\
+\texttt{scripts/capture\_serial.py} & Serial capture from FPGA \\
+\texttt{README.md} & Project documentation \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% =========================================================================
+\section{Conclusion}
+\label{sec:conclusion}
+% =========================================================================
+
+This project demonstrates a complete hardware TRNG design flow, from RTL implementation through simulation to FPGA deployment. The ring-oscillator-based architecture with eight diverse oscillator lengths, XOR entropy extraction, and a sample divider of 32 produces a high-quality random bit stream that passes all applied statistical tests.
+
+Key contributions include:
+\begin{itemize}[noitemsep]
+    \item A clean, modular SystemVerilog implementation compatible with the open-source yosys/nextpnr toolchain.
+    \item A physics-inspired Gaussian phase-noise jitter model for realistic simulation under Verilator.
+    \item Comprehensive statistical validation including NIST SP800-22 tests.
+    \item A complete ULX3S demo with visual feedback (LEDs) and data capture (UART).
+\end{itemize}
+
+\subsection{Future Work}
+
+\begin{enumerate}[noitemsep]
+    \item \textbf{On-chip health monitoring}: Implement continuous online tests (repetition count, adaptive proportion) per NIST SP800-90B.
+    \item \textbf{Post-processing}: Add a Von Neumann de-biasing stage or cryptographic conditioning (e.g., AES-CBC-MAC) for applications requiring guaranteed min-entropy.
+    \item \textbf{FPGA-to-FPGA comparison}: Compare entropy quality across different ECP5 variants and ambient temperatures.
+    \item \textbf{Higher throughput}: Pipeline the sampling and add a FIFO to prevent UART byte drops.
+    \item \textbf{Formal verification}: Use SymbiYosys to formally verify the synchronization chain and UART protocol.
+\end{enumerate}
+
+% =========================================================================
+% References
+% =========================================================================
+\begin{thebibliography}{9}
+
+\bibitem{nist80022}
+A.~Rukhin et~al., ``A Statistical Test Suite for Random and Pseudorandom Number Generators for Cryptographic Applications,'' NIST Special Publication 800-22, Rev.~1a, 2010.
+
+\bibitem{nist80090b}
+M.~S.~Turan et~al., ``Recommendation for the Entropy Sources Used for Random Bit Generation,'' NIST Special Publication 800-90B, 2018.
+
+\bibitem{sunar2007}
+B.~Sunar, W.~J.~Martin, and D.~R.~Stinson, ``A Provably Secure True Random Number Generator with Built-in Tolerance to Active Attacks,'' \emph{IEEE Transactions on Computers}, vol.~56, no.~1, pp.~109--119, 2007.
+
+\bibitem{wold2009}
+K.~Wold and C.~H.~Tan, ``Analysis and Enhancement of Random Number Generator in FPGA Based on Oscillator Rings,'' in \emph{Proc.\ International Conference on Reconfigurable Computing and FPGAs}, pp.~385--390, 2009.
+
+\bibitem{ecp5ds}
+Lattice Semiconductor, ``ECP5 and ECP5-5G Family Data Sheet,'' DS1044, 2019.
+
+\bibitem{ulx3s}
+E.~Kri\v{z}anovi\'{c} et~al., ``ULX3S: Open-Source Lattice ECP5 FPGA Development Board,'' 2019. \url{https://github.com/emard/ulx3s}
+
+\bibitem{verilator}
+W.~Snyder, ``Verilator: Fast, Free, But for Me?'' in \emph{DVCon}, 2018. \url{https://www.veripool.org/verilator}
+
+\end{thebibliography}
+
+\end{document}

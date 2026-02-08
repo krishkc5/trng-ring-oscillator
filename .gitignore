@@ -1,0 +1,26 @@
+# Build artifacts
+fpga_build/
+obj_dir/
+sim_build/
+tb/sim_build/
+
+# Simulation output
+sim/
+tb/sim_output/
+tb/results.xml
+
+# Python
+__pycache__/
+*.pyc
+
+# LaTeX auxiliary files
+*.aux
+*.log
+*.out
+*.toc
+*.synctex.gz
+*.fls
+*.fdb_latexmk
+
+# OS files
+.DS_Store
